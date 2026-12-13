@@ -19,7 +19,6 @@ class handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
 
-        # Если открыта главная страница "/" без параметров — отдаем index.html
         if parsed.path == "/" and not query:
             try:
                 with open("index.html", "rb") as f:
@@ -106,7 +105,7 @@ class handler(BaseHTTPRequestHandler):
                 )
 
             if res.status_code != 200:
-                self._send_json(res.status_code, {"error": f"Fish API Error: {res.text}"})
+                self._send_json(res.status_code, {"error": f"Fish API Error ({res.status_code}): {res.text}"})
                 return
 
             audio_bytes = res.content
