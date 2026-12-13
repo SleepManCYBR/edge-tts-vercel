@@ -5,3 +5,6 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx",
 ]
+
+[tool.vercel]
+entrypoint = "api.tts:handler"
