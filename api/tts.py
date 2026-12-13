@@ -1,98 +1,92 @@
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
 import os
+import re
 import json
+import hmac
 import httpx
 
+# Секреты берутся ТОЛЬКО из Environment Variables Vercel, в коде их нет.
 FISH_API_KEY = os.environ.get("FISH_API_KEY", "")
-DEFAULT_VOICE_ID = os.environ.get("FISH_VOICE_ID", "")
-ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
-MAX_TEXT_LENGTH = 500
+TTS_SECRET = os.environ.get("TTS_SECRET", "")  # общий секрет с Cloudflare Worker
 
-FISH_HOST = "api.fish.audio"
-MODELS_ENDPOINT = f"https://{FISH_HOST}/model"
-TTS_ENDPOINT = f"https://{FISH_HOST}/v1/tts"
+MAX_TEXT_LENGTH = 500
+MAX_BODY_BYTES = 4096
+TTS_ENDPOINT = "https://api.fish.audio/v1/tts"
+VOICE_RE = re.compile(r"^[0-9a-f]{32}$")
+
 
 class handler(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self._set_cors_headers()
+    server_version = "srv"
+    sys_version = ""
+
+    def log_message(self, *args):
+        pass
+
+    # ---------- вспомогательное ----------
+    def _send(self, code, body=b"", ctype="application/json; charset=utf-8"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _not_found(self):
+        self._json(404, {"error": "not found"})
+
+    # ---------- всё, кроме POST, выглядит как пустая страница ----------
     def do_GET(self):
-        parsed = urlparse(self.path)
-        query = parse_qs(parsed.query)
+        self._not_found()
 
-        if parsed.path == "/" and not query:
-            try:
-                with open("index.html", "rb") as f:
-                    html = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(html)))
-                self.end_headers()
-                self.wfile.write(html)
-            except Exception as e:
-                self._send_json(500, {"error": f"Cannot load index.html: {e}"})
+    do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_GET
+
+    # ---------- единственный рабочий вход ----------
+    def do_POST(self):
+        # Нет секрета в настройках или он не совпал: отвечаем как будто страницы нет.
+        got = self.headers.get("X-Tts-Secret", "")
+        if not TTS_SECRET or not hmac.compare_digest(got.encode("utf-8"), TTS_SECRET.encode("utf-8")):
+            self._not_found()
             return
-
-        action = query.get('action', ['tts'])[0]
 
         if not FISH_API_KEY:
-            self._send_json(500, {"error": "FISH_API_KEY is not set in Vercel Environment Variables"})
+            print("FISH_API_KEY is not set")
+            self._json(503, {"error": "unavailable"})
             return
 
-        if action == 'voices':
-            search = query.get('q', [''])[0]
-            lang = query.get('lang', ['ru'])[0]
-            try:
-                params = {"page_size": 24, "sort_by": "task_count"}
-                if lang:
-                    params["language"] = lang
-                if search:
-                    params["title"] = search
-                with httpx.Client(timeout=15.0) as client:
-                    res = client.get(
-                        MODELS_ENDPOINT,
-                        headers={"Authorization": f"Bearer {FISH_API_KEY}"},
-                        params=params
-                    )
-                self._send_json(res.status_code, res.json())
-            except Exception as e:
-                self._send_json(500, {"error": str(e)})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY_BYTES:
+            self._json(400, {"error": "bad request"})
             return
 
-        if ALLOWED_ORIGIN != "*":
-            origin = self.headers.get("Origin", "")
-            referer = self.headers.get("Referer", "")
-            host = self.headers.get("Host", "")
-            if not (origin.startswith(ALLOWED_ORIGIN) or referer.startswith(ALLOWED_ORIGIN) or host in referer):
-                self._send_json(403, {"error": "Forbidden: Invalid origin"})
-                return
-
-        text = query.get('text', [''])[0].strip()
-        voice_id = query.get('voice', [DEFAULT_VOICE_ID])[0].strip()
-        speed = float(query.get('speed', ['1.0'])[0])
-        volume = int(query.get('volume', ['0'])[0])
-
-        if not text:
-            self._send_json(400, {"error": 'Missing "text" parameter'})
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            text = str(data.get("text", "")).strip()
+            voice = str(data.get("voice", "")).strip().lower()
+            speed = float(data.get("speed", 1.0))
+        except Exception:
+            self._json(400, {"error": "bad request"})
             return
-        if len(text) > MAX_TEXT_LENGTH:
-            self._send_json(400, {"error": f'Text too long (max {MAX_TEXT_LENGTH} chars)'})
+
+        if not text or len(text) > MAX_TEXT_LENGTH or not VOICE_RE.match(voice):
+            self._json(400, {"error": "bad request"})
             return
 
         payload = {
             "text": text,
             "format": "mp3",
             "latency": "balanced",
-            "prosody": {
-                "speed": max(0.5, min(2.0, speed)),
-                "volume": max(-20, min(20, volume))
-            }
+            "reference_id": voice,
+            "prosody": {"speed": max(0.5, min(2.0, speed)), "volume": 0},
         }
-        if voice_id:
-            payload["reference_id"] = voice_id
 
         try:
             with httpx.Client(timeout=25.0) as client:
@@ -105,31 +99,15 @@ class handler(BaseHTTPRequestHandler):
                     },
                     json=payload,
                 )
-
-            if res.status_code != 200:
-                self._send_json(res.status_code, {"error": f"Fish API Error ({res.status_code}): {res.text}"})
-                return
-
-            audio_bytes = res.content
-            self.send_response(200)
-            self._set_cors_headers()
-            self.send_header('Content-Type', 'audio/mpeg')
-            self.send_header('Content-Length', str(len(audio_bytes)))
-            self.end_headers()
-            self.wfile.write(audio_bytes)
         except Exception as e:
-            self._send_json(500, {"error": str(e)})
+            print("fish request failed:", type(e).__name__)
+            self._json(502, {"error": "upstream error"})
+            return
 
-    def _send_json(self, code, data):
-        body = json.dumps(data, ensure_ascii=False).encode('utf-8')
-        self.send_response(code)
-        self._set_cors_headers()
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        if res.status_code != 200:
+            # подробности только в логах Vercel, наружу не отдаём
+            print("fish error", res.status_code, res.text[:200])
+            self._json(502, {"error": "upstream error"})
+            return
 
-    def _set_cors_headers(self):
-        self.send_header('Access-Control-Allow-Origin', ALLOWED_ORIGIN)
-        self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self._send(200, res.content, "audio/mpeg")
