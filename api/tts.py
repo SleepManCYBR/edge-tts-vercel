@@ -18,13 +18,28 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
+
+        # Если открыта главная страница "/" без параметров — отдаем index.html
+        if parsed.path == "/" and not query:
+            try:
+                with open("index.html", "rb") as f:
+                    html = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+            except Exception as e:
+                self._send_json(500, {"error": f"Cannot load index.html: {e}"})
+            return
+
         action = query.get('action', ['tts'])[0]
 
         if not FISH_API_KEY:
             self._send_json(500, {"error": "FISH_API_KEY is not set in Vercel Environment Variables"})
             return
 
-        # Режим 1: Поиск голосов из базы Fish Audio для панели настройки
+        # Режим 1: Поиск голосов из базы Fish Audio
         if action == 'voices':
             search = query.get('q', [''])[0]
             lang = query.get('lang', ['ru'])[0]
@@ -36,7 +51,7 @@ class handler(BaseHTTPRequestHandler):
                     params["title"] = search
                 with httpx.Client(timeout=15.0) as client:
                     res = client.get(
-                        "https://api.fish.audio/model",
+                        "https://fish.audio",
                         headers={"Authorization": f"Bearer {FISH_API_KEY}"},
                         params=params
                     )
@@ -81,7 +96,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             with httpx.Client(timeout=25.0) as client:
                 res = client.post(
-                    "https://api.fish.audio/v1/tts",
+                    "https://fish.audio",
                     headers={
                         "Authorization": f"Bearer {FISH_API_KEY}",
                         "Content-Type": "application/json",
