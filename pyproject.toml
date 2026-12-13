@@ -1,9 +1,9 @@
 [project]
-name = "edge-tts-vercel"
+name = "fish-tts-vercel"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-    "edge-tts",
+    "httpx",
 ]
 
 [tool.vercel]
