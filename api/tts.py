@@ -9,6 +9,10 @@ DEFAULT_VOICE_ID = os.environ.get("FISH_VOICE_ID", "")
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 MAX_TEXT_LENGTH = 500
 
+FISH_HOST = "api.fish.audio"
+MODELS_ENDPOINT = f"https://{FISH_HOST}/model"
+TTS_ENDPOINT = f"https://{FISH_HOST}/v1/tts"
+
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(200)
@@ -38,7 +42,6 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "FISH_API_KEY is not set in Vercel Environment Variables"})
             return
 
-        # Режим 1: Поиск голосов из базы Fish Audio
         if action == 'voices':
             search = query.get('q', [''])[0]
             lang = query.get('lang', ['ru'])[0]
@@ -50,7 +53,7 @@ class handler(BaseHTTPRequestHandler):
                     params["title"] = search
                 with httpx.Client(timeout=15.0) as client:
                     res = client.get(
-                        "https://fish.audio",
+                        MODELS_ENDPOINT,
                         headers={"Authorization": f"Bearer {FISH_API_KEY}"},
                         params=params
                     )
@@ -59,7 +62,6 @@ class handler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": str(e)})
             return
 
-        # Режим 2: Озвучка текста (TTS)
         if ALLOWED_ORIGIN != "*":
             origin = self.headers.get("Origin", "")
             referer = self.headers.get("Referer", "")
@@ -95,7 +97,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             with httpx.Client(timeout=25.0) as client:
                 res = client.post(
-                    "https://fish.audio",
+                    TTS_ENDPOINT,
                     headers={
                         "Authorization": f"Bearer {FISH_API_KEY}",
                         "Content-Type": "application/json",
