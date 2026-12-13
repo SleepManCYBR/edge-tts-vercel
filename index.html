@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fish Audio — Студия настройки голоса</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: #0f1117; color: #e6edf3; margin: 0; padding: 24px; }
+    .container { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 24px; margin-bottom: 6px; }
+    p.sub { color: #8b949e; margin-top: 0; margin-bottom: 24px; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+    label { display: block; font-size: 13px; color: #8b949e; margin-bottom: 6px; }
+    input[type="text"], textarea, select {
+      width: 100%; background: #0d1117; border: 1px solid #30363d; color: #fff;
+      padding: 10px 12px; border-radius: 8px; font-size: 14px; margin-bottom: 14px;
+    }
+    textarea { resize: vertical; min-height: 80px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 14px; }
+    input[type="range"] { width: 100%; accent-color: #2f81f7; }
+    button {
+      background: #238636; color: #fff; border: none; padding: 11px 18px;
+      border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px;
+    }
+    button:hover { background: #2ea043; }
+    button.secondary { background: #21262d; border: 1px solid #30363d; }
+    button.secondary:hover { background: #30363d; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .voices-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 14px; }
+    .voice-item {
+      background: #0d1117; border: 1px solid #30363d; border-radius: 10px; padding: 12px;
+      cursor: pointer; transition: 0.15s;
+    }
+    .voice-item:hover, .voice-item.active { border-color: #2f81f7; background: #131d2e; }
+    .voice-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+    .voice-meta { font-size: 12px; color: #8b949e; }
+    .code-box {
+      background: #0d1117; border: 1px solid #30363d; padding: 12px; border-radius: 8px;
+      font-family: monospace; font-size: 12px; word-break: break-all; color: #79c0ff; margin-top: 10px;
+    }
+    audio { width: 100%; margin-top: 14px; }
+    .status { font-size: 13px; color: #f85149; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🎙️ Студия настройки голоса Fish Audio (s3-pro-free)</h1>
+    <p class="sub">Тестируй голоса, настраивай скорость и копируй готовую ссылку для своего сайта.</p>
+
+    <div class="card">
+      <div class="row">
+        <div>
+          <label>ID выбранного голоса (Voice ID / reference_id)</label>
+          <input type="text" id="voiceId" placeholder="Оставь пустым для стандартного или выбери ниже..." />
+        </div>
+        <div>
+          <label>Твой сервер Vercel</label>
+          <input type="text" id="baseUrl" readonly />
+        </div>
+      </div>
+
+      <div class="sliders">
+        <div>
+          <label>Скорость речи: <span id="speedVal">1.0</span>x</label>
+          <input type="range" id="speed" min="0.6" max="1.6" step="0.05" value="1.0" />
+        </div>
+        <div>
+          <label>Громкость (дБ): <span id="volVal">0</span> dB</label>
+          <input type="range" id="volume" min="-10" max="10" step="1" value="0" />
+        </div>
+      </div>
+
+      <label>Текст для озвучки</label>
+      <textarea id="textInput">Привет! Как твои дела? Я твой голосовой ассистент, готов поболтать.</textarea>
+
+      <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <button id="playBtn" onclick="generateVoice()">▶ Озвучить текст</button>
+        <button class="secondary" onclick="copyApiUrl()">📋 Скопировать ссылку API</button>
+      </div>
+
+      <div id="status" class="status"></div>
+      <audio id="player" controls style="display:none;"></audio>
+      <div class="code-box" id="previewUrl"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;">🔎 Библиотека голосов Fish Audio</h3>
+      <div class="row">
+        <input type="text" id="searchInput" placeholder="Поиск по названию (например: девушка, аниме, диктор)..." />
+        <div style="display:flex; gap:10px;">
+          <select id="langSelect" style="width:140px;">
+            <option value="ru">Русский (RU)</option>
+            <option value="uk">Українська (UK)</option>
+            <option value="en">English (EN)</option>
+            <option value="">Все языки</option>
+          </select>
+          <button class="secondary" onclick="loadVoices()" style="height:40px;">Найти</button>
+        </div>
+      </div>
+      <div id="voicesGrid" class="voices-grid">Загрузка голосов...</div>
+    </div>
+  </div>
+
+  <script>
+    const baseUrlInput = document.getElementById('baseUrl');
+    baseUrlInput.value = window.location.origin + '/api/tts';
+
+    const speedInput = document.getElementById('speed');
+    const volInput = document.getElementById('volume');
+    const voiceIdInput = document.getElementById('voiceId');
+    const textInput = document.getElementById('textInput');
+
+    function updatePreview() {
+      document.getElementById('speedVal').textContent = speedInput.value;
+      document.getElementById('volVal').textContent = volInput.value;
+      const params = new URLSearchParams({
+        text: textInput.value.trim() || 'Привет!',
+        speed: speedInput.value,
+        volume: volInput.value
+      });
+      if (voiceIdInput.value.trim()) params.set('voice', voiceIdInput.value.trim());
+      document.getElementById('previewUrl').textContent = `${baseUrlInput.value}?${params.toString()}`;
+    }
+
+    [speedInput, volInput, voiceIdInput, textInput].forEach(el => el.addEventListener('input', updatePreview));
+    updatePreview();
+
+    async function generateVoice() {
+      const btn = document.getElementById('playBtn');
+      const status = document.getElementById('status');
+      const player = document.getElementById('player');
+      status.textContent = '';
+      btn.disabled = true;
+      btn.textContent = '⏳ Генерация...';
+
+      try {
+        const url = document.getElementById('previewUrl').textContent;
+        const res = await fetch(url);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `Ошибка сервера: ${res.status}`);
+        }
+        const blob = await res.blob();
+        player.src = URL.createObjectURL(blob);
+        player.style.display = 'block';
+        player.play();
+      } catch (e) {
+        status.textContent = e.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ Озвучить текст';
+      }
+    }
+
+    function copyApiUrl() {
+      navigator.clipboard.writeText(document.getElementById('previewUrl').textContent);
+      alert('Ссылка скопирована! Вставь её в код своего сайта.');
+    }
+
+    async function loadVoices() {
+      const grid = document.getElementById('voicesGrid');
+      grid.innerHTML = 'Загрузка...';
+      const q = document.getElementById('searchInput').value.trim();
+      const lang = document.getElementById('langSelect').value;
+
+      try {
+        const res = await fetch(`/api/tts?action=voices&lang=${encodeURIComponent(lang)}&q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        const items = data.items || [];
+        if (!items.length) {
+          grid.innerHTML = 'Ничего не найдено.';
+          return;
+        }
+        grid.innerHTML = '';
+        items.forEach(v => {
+          const div = document.createElement('div');
+          div.className = 'voice-item';
+          div.innerHTML = `
+            <div class="voice-title">${v.title || 'Без названия'}</div>
+            <div class="voice-meta">ID: ${v._id} • Использований: ${v.task_count || 0}</div>
+          `;
+          div.onclick = () => {
+            document.querySelectorAll('.voice-item').forEach(el => el.classList.remove('active'));
+            div.classList.add('active');
+            voiceIdInput.value = v._id;
+            updatePreview();
+            generateVoice();
+          };
+          grid.appendChild(div);
+        });
+      } catch (e) {
+        grid.innerHTML = 'Ошибка загрузки списка голосов: ' + e.message;
+      }
+    }
+
+    loadVoices();
+  </script>
+</body>
+</html>
