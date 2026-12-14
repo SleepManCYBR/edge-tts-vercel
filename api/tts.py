@@ -2,6 +2,7 @@ from http.server import BaseHTTPRequestHandler
 import os
 import re
 import json
+import time
 import hmac
 import httpx
 
@@ -13,6 +14,32 @@ MAX_TEXT_LENGTH = 500
 MAX_BODY_BYTES = 4096
 TTS_ENDPOINT = "https://api.fish.audio/v1/tts"
 VOICE_RE = re.compile(r"^[0-9a-f]{32}$")
+
+# Настройки стабильности голоса: ниже температура = меньше «плавающего» тембра и проглоченных букв.
+# Если Fish вдруг не примет какой-то параметр (400/422), запрос автоматически повторяется без них.
+TUNING = {
+    "temperature": 0.4,
+    "top_p": 0.7,
+    "chunk_length": 200,
+    "normalize": True,
+}
+CAPS_RE = re.compile(r"\b[A-ZА-ЯЁІЇЄҐ]{5,}\b")
+
+
+def prepare_text(text: str) -> str:
+    """Чистим текст перед озвучкой: капс, ссылки, разметка, повторы знаков."""
+    t = re.sub(r"https?://\S+", " ", text)
+    t = re.sub(r"[*_`#>~|]+", " ", t)
+    t = re.sub(r"\s*/\s*", " или ", t)
+    t = re.sub(r"(\d)\.(?=\d)", r"\1 точка ", t)
+    # СЛОВА КАПСОМ модель читает плохо (ОГРАБЛЕНИЯ -> орабления), приводим к строчным
+    t = CAPS_RE.sub(lambda m: m.group(0).lower(), t)
+    t = re.sub(r"([!?.,…])\1+", r"\1", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    # без точки в конце голос иногда «проваливается» по тону
+    if t and t[-1] not in ".!?…":
+        t += "."
+    return t
 
 
 class handler(BaseHTTPRequestHandler):
@@ -80,25 +107,36 @@ class handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "bad request"})
             return
 
-        payload = {
+        text = prepare_text(text)
+        if not re.search(r"[A-Za-zА-Яа-яЁёІіЇїЄєҐґ0-9]", text):
+            self._json(400, {"error": "bad request"})
+            return
+
+        base = {
             "text": text,
             "format": "mp3",
-            "latency": "balanced",
+            "latency": "normal",  # «balanced» быстрее, но голос чаще плывёт
             "reference_id": voice,
             "prosody": {"speed": max(0.5, min(2.0, speed)), "volume": 0},
         }
+        headers = {
+            "Authorization": f"Bearer {FISH_API_KEY}",
+            "Content-Type": "application/json",
+            "model": "s3-pro-free",
+        }
+
+        def call(payload):
+            with httpx.Client(timeout=25.0) as client:
+                return client.post(TTS_ENDPOINT, headers=headers, json=payload)
 
         try:
-            with httpx.Client(timeout=25.0) as client:
-                res = client.post(
-                    TTS_ENDPOINT,
-                    headers={
-                        "Authorization": f"Bearer {FISH_API_KEY}",
-                        "Content-Type": "application/json",
-                        "model": "s3-pro-free",
-                    },
-                    json=payload,
-                )
+            res = call({**base, **TUNING})
+            if res.status_code in (400, 422):
+                print("fish rejected tuning:", res.status_code, res.text[:200])
+                res = call(base)
+            if res.status_code in (429, 500, 502, 503, 504):
+                time.sleep(0.5)
+                res = call({**base, **TUNING})
         except Exception as e:
             print("fish request failed:", type(e).__name__)
             self._json(502, {"error": "upstream error"})
