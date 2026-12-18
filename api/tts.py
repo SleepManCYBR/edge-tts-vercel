@@ -9,6 +9,9 @@ import httpx
 # Секреты берутся ТОЛЬКО из Environment Variables Vercel, в коде их нет.
 FISH_API_KEY = os.environ.get("FISH_API_KEY", "")
 TTS_SECRET = os.environ.get("TTS_SECRET", "")  # общий секрет с Cloudflare Worker
+FISH_LATENCY = os.environ.get("FISH_LATENCY", "balanced")
+PCM_RATE = 24000
+CLIENT = httpx.Client(timeout=25.0)
 
 MAX_TEXT_LENGTH = 500
 MAX_BODY_BYTES = 4096
@@ -37,7 +40,7 @@ def prepare_text(text: str) -> str:
     t = re.sub(r"([!?.,…])\1+", r"\1", t)
     t = re.sub(r"\s+", " ", t).strip()
     # без точки в конце голос иногда «проваливается» по тону
-    if t and t[-1] not in ".!?…":
+    if t and t[-1] not in ".!?…,;:—–":
         t += "."
     return t
 
@@ -60,6 +63,22 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _stream(self, res, ctype):
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            for chunk in res.iter_bytes():
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except Exception as e:
+            print("stream failed:", type(e).__name__)
+        finally:
+            res.close()
 
     def _json(self, code, obj):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
@@ -112,13 +131,16 @@ class handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "bad request"})
             return
 
+        pcm = data.get("format") == "pcm"
         base = {
             "text": text,
-            "format": "mp3",
-            "latency": "normal",  # «balanced» быстрее, но голос чаще плывёт
+            "format": "pcm" if pcm else "mp3",
+            "latency": FISH_LATENCY,
             "reference_id": voice,
             "prosody": {"speed": max(0.5, min(2.0, speed)), "volume": 0},
         }
+        if pcm:
+            base["sample_rate"] = PCM_RATE
         headers = {
             "Authorization": f"Bearer {FISH_API_KEY}",
             "Content-Type": "application/json",
@@ -126,26 +148,31 @@ class handler(BaseHTTPRequestHandler):
         }
 
         def call(payload):
-            with httpx.Client(timeout=25.0) as client:
-                return client.post(TTS_ENDPOINT, headers=headers, json=payload)
+            req = CLIENT.build_request("POST", TTS_ENDPOINT, headers=headers, json=payload)
+            return CLIENT.send(req, stream=True)
+
+        def reject(res):
+            res.read()
+            detail = res.text[:200]
+            res.close()
+            return detail
 
         try:
             res = call({**base, **TUNING})
             if res.status_code in (400, 422):
-                print("fish rejected tuning:", res.status_code, res.text[:200])
+                print("fish rejected tuning:", res.status_code, reject(res))
                 res = call(base)
             if res.status_code in (429, 500, 502, 503, 504):
+                reject(res)
                 time.sleep(0.5)
                 res = call({**base, **TUNING})
+            if res.status_code != 200:
+                print("fish error", res.status_code, reject(res))
+                self._json(502, {"error": "upstream error"})
+                return
         except Exception as e:
             print("fish request failed:", type(e).__name__)
             self._json(502, {"error": "upstream error"})
             return
 
-        if res.status_code != 200:
-            # подробности только в логах Vercel, наружу не отдаём
-            print("fish error", res.status_code, res.text[:200])
-            self._json(502, {"error": "upstream error"})
-            return
-
-        self._send(200, res.content, "audio/mpeg")
+        self._stream(res, f"audio/pcm;rate={PCM_RATE}" if pcm else "audio/mpeg")
